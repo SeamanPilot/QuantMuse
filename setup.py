@@ -25,7 +25,8 @@ setup(
         'test': [
             'pytest',
             'pytest-cov',
-            'pytest-asyncio'
+            'pytest-asyncio',
+            'httpx'
         ],
         'ai': [
             'openai',
