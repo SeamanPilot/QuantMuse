@@ -20,12 +20,13 @@ class TradingDashboard {
         document.querySelectorAll('[data-page]').forEach(link => {
             link.addEventListener('click', (e) => {
                 e.preventDefault();
-                this.navigateToPage(e.target.getAttribute('data-page'));
+                this.navigateToPage(link.getAttribute('data-page'));
             });
         });
 
         // Strategy form
-        document.getElementById('save-strategy')?.addEventListener('click', () => {
+        document.getElementById('strategy-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
             this.saveStrategy();
         });
 
@@ -116,72 +117,14 @@ class TradingDashboard {
     updateDashboardMetrics(data) {
         // Update system status
         document.getElementById('system-status').textContent = data.status;
-        document.getElementById('uptime').textContent = data.uptime;
         document.getElementById('active-strategies').textContent = data.active_strategies;
         document.getElementById('total-trades').textContent = data.total_trades.toLocaleString();
-        
-        // Update performance metrics
-        if (data.performance_metrics) {
-            document.getElementById('total-return').textContent = `${(data.performance_metrics.total_return * 100).toFixed(1)}%`;
-            document.getElementById('sharpe-ratio').textContent = data.performance_metrics.sharpe_ratio.toFixed(1);
-            document.getElementById('max-drawdown').textContent = `${(data.performance_metrics.max_drawdown * 100).toFixed(1)}%`;
-            document.getElementById('win-rate').textContent = `${(data.performance_metrics.win_rate * 100).toFixed(1)}%`;
-        }
-        
-        // Update risk metrics
-        if (data.risk_metrics) {
-            document.getElementById('var-95').textContent = `${(data.risk_metrics.var_95 * 100).toFixed(1)}%`;
-            document.getElementById('cvar-95').textContent = `${(data.risk_metrics.cvar_95 * 100).toFixed(1)}%`;
-            document.getElementById('beta').textContent = data.risk_metrics.beta.toFixed(2);
-            document.getElementById('volatility').textContent = `${(data.risk_metrics.volatility * 100).toFixed(1)}%`;
-        }
     }
 
-    async loadRecentActivity() {
-        try {
-            const response = await fetch(`${this.apiBaseUrl}/dashboard/activity`);
-            const activities = await response.json();
-            
-            const activityList = document.getElementById('activity-list');
-            activityList.innerHTML = '';
-            
-            activities.forEach(activity => {
-                const activityItem = this.createActivityItem(activity);
-                activityList.appendChild(activityItem);
-            });
-            
-        } catch (error) {
-            console.error('Failed to load recent activity:', error);
-        }
-    }
-
-    createActivityItem(activity) {
-        const div = document.createElement('div');
-        div.className = 'activity-item fade-in';
-        
-        const iconClass = this.getActivityIconClass(activity.type);
-        
-        div.innerHTML = `
-            <div class="activity-icon ${activity.type}">
-                <i class="${iconClass}"></i>
-            </div>
-            <div class="activity-content">
-                <div class="activity-title">${activity.description}</div>
-                <div class="activity-time">${this.formatTime(activity.timestamp)}</div>
-            </div>
-        `;
-        
-        return div;
-    }
-
-    getActivityIconClass(type) {
-        const icons = {
-            'trade': 'bx bx-transfer',
-            'strategy': 'bx bx-cog',
-            'alert': 'bx bx-error',
-            'system': 'bx bx-server'
-        };
-        return icons[type] || 'bx bx-info-circle';
+    loadRecentActivity() {
+        // The server has no activity feed yet
+        document.getElementById('recent-activity').innerHTML =
+            '<p class="text-muted mb-0">No activity feed available yet.</p>';
     }
 
     async loadRecentTrades() {
@@ -189,7 +132,7 @@ class TradingDashboard {
             const response = await fetch(`${this.apiBaseUrl}/trades/recent?limit=10`);
             const data = await response.json();
             
-            const tradesTable = document.getElementById('trades-table');
+            const tradesTable = document.getElementById('recent-trades');
             tradesTable.innerHTML = '';
             
             data.trades.forEach(trade => {
@@ -213,8 +156,8 @@ class TradingDashboard {
             <td>${this.formatTime(trade.timestamp)}</td>
             <td><strong>${trade.symbol}</strong></td>
             <td><i class="${sideIcon} ${sideClass}"></i> ${trade.side.toUpperCase()}</td>
-            <td>${trade.quantity}</td>
             <td>$${trade.price.toFixed(2)}</td>
+            <td>${trade.status}</td>
         `;
         
         return row;
@@ -328,7 +271,7 @@ class TradingDashboard {
             const response = await fetch(`${this.apiBaseUrl}/strategies`);
             const data = await response.json();
             
-            const strategiesGrid = document.getElementById('strategies-grid');
+            const strategiesGrid = document.getElementById('strategies-list');
             strategiesGrid.innerHTML = '';
             
             data.strategies.forEach(strategy => {
@@ -343,96 +286,30 @@ class TradingDashboard {
 
     createStrategyCard(strategy) {
         const col = document.createElement('div');
-        col.className = 'col-md-6 col-lg-4 mb-4';
-        
-        const statusClass = strategy.status === 'active' ? 'active' : 'inactive';
-        const statusText = strategy.status.charAt(0).toUpperCase() + strategy.status.slice(1);
-        
+        col.className = 'col-md-6 mb-4';
         col.innerHTML = `
             <div class="card strategy-card">
                 <div class="card-body">
-                    <div class="strategy-status ${statusClass}">${statusText}</div>
                     <h5 class="card-title">${strategy.name}</h5>
                     <p class="card-text">${strategy.description}</p>
-                    <div class="strategy-performance">
-                        <div class="performance-metric">
-                            <div class="value">${(strategy.performance.total_return * 100).toFixed(1)}%</div>
-                            <div class="label">Return</div>
-                        </div>
-                        <div class="performance-metric">
-                            <div class="value">${strategy.performance.sharpe_ratio.toFixed(1)}</div>
-                            <div class="label">Sharpe</div>
-                        </div>
-                        <div class="performance-metric">
-                            <div class="value">${(strategy.performance.max_drawdown * 100).toFixed(1)}%</div>
-                            <div class="label">DD</div>
-                        </div>
-                    </div>
-                    <div class="mt-3">
-                        <button class="btn btn-sm btn-primary me-2" onclick="dashboard.viewStrategy('${strategy.id}')">
-                            <i class='bx bx-show'></i> View
-                        </button>
-                        <button class="btn btn-sm btn-success me-2" onclick="dashboard.startStrategy('${strategy.id}')">
-                            <i class='bx bx-play'></i> Start
-                        </button>
-                        <button class="btn btn-sm btn-danger" onclick="dashboard.stopStrategy('${strategy.id}')">
-                            <i class='bx bx-stop'></i> Stop
-                        </button>
-                    </div>
                 </div>
             </div>
         `;
-        
         return col;
     }
 
-    async saveStrategy() {
-        const form = document.getElementById('new-strategy-form');
-        const formData = new FormData(form);
-        
-        const strategyData = {
-            name: document.getElementById('strategy-name').value,
-            description: document.getElementById('strategy-description').value,
-            category: document.getElementById('strategy-category').value,
-            parameters: JSON.parse(document.getElementById('strategy-parameters').value || '{}')
-        };
-        
-        try {
-            const response = await fetch(`${this.apiBaseUrl}/strategies`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify(strategyData)
-            });
-            
-            const result = await response.json();
-            
-            if (result.status === 'success') {
-                this.showSuccess('Strategy created successfully');
-                bootstrap.Modal.getInstance(document.getElementById('strategyModal')).hide();
-                this.loadStrategies();
-            } else {
-                this.showError(result.message);
-            }
-            
-        } catch (error) {
-            console.error('Failed to save strategy:', error);
-            this.showError('Failed to save strategy');
-        }
+    saveStrategy() {
+        this.showError('Saving strategies is not supported by the server yet');
     }
 
     async runBacktest() {
-        const form = document.getElementById('backtest-form');
-        const formData = new FormData(form);
-        
         const backtestData = {
             strategy_config: {
-                strategy_name: document.getElementById('strategy-select').value,
-                symbols: document.getElementById('symbols-input').value.split(',').map(s => s.trim()),
-                start_date: document.getElementById('start-date').value,
-                end_date: document.getElementById('end-date').value,
-                initial_capital: parseFloat(document.getElementById('initial-capital').value)
+                strategy_name: document.getElementById('backtest-strategy').value,
+                symbols: [],
+                start_date: document.getElementById('backtest-start').value,
+                end_date: document.getElementById('backtest-end').value,
+                initial_capital: parseFloat(document.getElementById('backtest-capital').value)
             },
             commission_rate: 0.001
         };
@@ -453,7 +330,7 @@ class TradingDashboard {
             if (result.status === 'success') {
                 this.displayBacktestResults(result.results);
             } else {
-                this.showError(result.message);
+                this.showError(result.detail || result.message || 'Request failed');
             }
             
         } catch (error) {
@@ -466,6 +343,7 @@ class TradingDashboard {
 
     displayBacktestResults(results) {
         const resultsDiv = document.getElementById('backtest-results');
+        resultsDiv.style.display = 'block';
         
         resultsDiv.innerHTML = `
             <div class="row">
@@ -530,7 +408,7 @@ class TradingDashboard {
             if (result.status === 'success') {
                 this.displaySentimentResults(result.results);
             } else {
-                this.showError(result.message);
+                this.showError(result.detail || result.message || 'Request failed');
             }
             
         } catch (error) {
@@ -541,8 +419,9 @@ class TradingDashboard {
         }
     }
 
-    displaySentimentResults(results) {
-        const resultsDiv = document.getElementById('sentiment-results');
+    displaySentimentResults(results, targetId = 'sentiment-results') {
+        const resultsDiv = document.getElementById(targetId);
+        resultsDiv.style.display = 'block';
         
         const sentimentClass = results.sentiment === 'positive' ? 'text-success' : 
                               results.sentiment === 'negative' ? 'text-danger' : 'text-warning';
@@ -567,7 +446,7 @@ class TradingDashboard {
     }
 
     async analyzeMarket() {
-        const symbol = document.getElementById('analysis-symbol').value;
+        const symbol = document.getElementById('market-symbol').value;
         const analysisType = document.getElementById('analysis-type').value;
         
         if (!symbol.trim()) {
@@ -592,9 +471,13 @@ class TradingDashboard {
             const result = await response.json();
             
             if (result.status === 'success') {
-                this.displayMarketResults(result.results, symbol);
+                if (analysisType === 'sentiment') {
+                    this.displaySentimentResults(result.results, 'market-results');
+                } else {
+                    this.displayMarketResults(result.results, symbol);
+                }
             } else {
-                this.showError(result.message);
+                this.showError(result.detail || result.message || 'Request failed');
             }
             
         } catch (error) {
@@ -606,7 +489,8 @@ class TradingDashboard {
     }
 
     displayMarketResults(results, symbol) {
-        const resultsDiv = document.getElementById('market-analysis-results');
+        const resultsDiv = document.getElementById('market-results');
+        resultsDiv.style.display = 'block';
         
         resultsDiv.innerHTML = `
             <div class="alert alert-info">
@@ -642,34 +526,37 @@ class TradingDashboard {
     }
 
     updatePortfolioDisplay(data) {
-        // Update portfolio summary
-        document.getElementById('portfolio-total-value').textContent = `$${data.total_value.toLocaleString()}`;
-        document.getElementById('portfolio-cash').textContent = `$${data.cash.toLocaleString()}`;
-        document.getElementById('portfolio-invested').textContent = `$${data.invested.toLocaleString()}`;
-        document.getElementById('portfolio-daily-pnl').textContent = `$${data.daily_pnl.toLocaleString()}`;
-        document.getElementById('portfolio-total-pnl').textContent = `$${data.total_pnl.toLocaleString()}`;
-        
-        // Update positions table
-        const positionsTable = document.getElementById('positions-table');
-        positionsTable.innerHTML = '';
-        
-        data.positions.forEach(position => {
-            const row = document.createElement('tr');
-            const pnlClass = position.pnl >= 0 ? 'text-success' : 'text-danger';
-            const pnlSign = position.pnl >= 0 ? '+' : '';
-            
-            row.innerHTML = `
-                <td><strong>${position.symbol}</strong></td>
-                <td>${position.quantity}</td>
-                <td>$${position.avg_price.toFixed(2)}</td>
-                <td>$${position.current_price.toFixed(2)}</td>
-                <td>$${position.value.toLocaleString()}</td>
-                <td class="${pnlClass}">${pnlSign}$${position.pnl.toLocaleString()}</td>
-                <td>${(position.weight * 100).toFixed(1)}%</td>
-            `;
-            
-            positionsTable.appendChild(row);
-        });
+        const money = v => `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString()}`;
+        const metric = (label, value) => `
+            <div class="metric">
+                <label>${label}</label>
+                <span>${value}</span>
+            </div>`;
+
+        const rows = data.positions.map(p => `
+            <tr>
+                <td><strong>${p.symbol}</strong></td>
+                <td>${p.quantity}</td>
+                <td>${money(p.value)}</td>
+                <td class="${p.pnl >= 0 ? 'text-success' : 'text-danger'}">${money(p.pnl)}</td>
+                <td>${(p.value / data.total_value * 100).toFixed(1)}%</td>
+            </tr>`).join('');
+
+        document.getElementById('portfolio-overview').innerHTML = `
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr><th>Symbol</th><th>Quantity</th><th>Value</th><th>P&L</th><th>Weight</th></tr>
+                    </thead>
+                    <tbody>${rows}</tbody>
+                </table>
+            </div>`;
+
+        document.getElementById('performance-metrics').innerHTML =
+            metric('Total Value', money(data.total_value)) +
+            metric('Cash', money(data.cash)) +
+            metric('Daily P&L', money(data.daily_pnl)) +
+            metric('Total P&L', money(data.total_pnl));
     }
 
     // K线图相关方法
@@ -751,7 +638,7 @@ class TradingDashboard {
             
             if (data.data && data.data.length > 0) {
                 this.updateCandlestickChart(data.data, symbol);
-                this.updateChartInfo(data.data[data.data.length - 1], symbol);
+                this.updateChartInfo(data.data, symbol);
             } else {
                 this.showError('No data available for this symbol');
             }
@@ -820,15 +707,16 @@ class TradingDashboard {
         this.emaSeries.setData(emaData);
     }
 
-    updateChartInfo(latestData, symbol) {
-        const price = latestData.price;
-        const change = (Math.random() - 0.5) * 10; // 模拟价格变化
-        const volume = Math.floor(Math.random() * 1000000) + 500000; // 模拟成交量
-        
+    updateChartInfo(data, symbol) {
+        const price = data[data.length - 1].price;
+        const previous = data.length > 1 ? data[data.length - 2].price : price;
+        const change = price - previous;
+
         document.getElementById('current-price').textContent = `$${price.toFixed(2)}`;
-        document.getElementById('price-change').textContent = `${change >= 0 ? '+' : ''}$${change.toFixed(2)} (${(change/price*100).toFixed(2)}%)`;
+        document.getElementById('price-change').textContent = `${change >= 0 ? '+' : '-'}$${Math.abs(change).toFixed(2)} (${(change / previous * 100).toFixed(2)}%)`;
         document.getElementById('price-change').className = change >= 0 ? 'text-success' : 'text-danger';
-        document.getElementById('current-volume').textContent = volume.toLocaleString();
+        // The API returns no volume
+        document.getElementById('current-volume').textContent = '-';
     }
 
     updateChartIndicators() {
@@ -884,74 +772,12 @@ class TradingDashboard {
     }
 
     showLoading(message) {
-        const loadingDiv = document.createElement('div');
-        loadingDiv.id = 'loading-overlay';
-        loadingDiv.className = 'position-fixed w-100 h-100 d-flex align-items-center justify-content-center';
-        loadingDiv.style.cssText = 'top: 0; left: 0; background: rgba(0,0,0,0.5); z-index: 9999;';
-        
-        loadingDiv.innerHTML = `
-            <div class="text-center text-white">
-                <div class="loading mb-3"></div>
-                <div>${message}</div>
-            </div>
-        `;
-        
-        document.body.appendChild(loadingDiv);
+        document.getElementById('loading-text').textContent = message;
+        document.getElementById('loading-overlay').style.display = 'flex';
     }
 
     hideLoading() {
-        const loadingDiv = document.getElementById('loading-overlay');
-        if (loadingDiv) {
-            loadingDiv.remove();
-        }
-    }
-
-    // Strategy management methods
-    async startStrategy(strategyId) {
-        try {
-            const response = await fetch(`${this.apiBaseUrl}/strategies/${strategyId}/start`, {
-                method: 'POST'
-            });
-            
-            const result = await response.json();
-            
-            if (result.status === 'success') {
-                this.showSuccess('Strategy started successfully');
-                this.loadStrategies();
-            } else {
-                this.showError(result.message);
-            }
-            
-        } catch (error) {
-            console.error('Failed to start strategy:', error);
-            this.showError('Failed to start strategy');
-        }
-    }
-
-    async stopStrategy(strategyId) {
-        try {
-            const response = await fetch(`${this.apiBaseUrl}/strategies/${strategyId}/stop`, {
-                method: 'POST'
-            });
-            
-            const result = await response.json();
-            
-            if (result.status === 'success') {
-                this.showSuccess('Strategy stopped successfully');
-                this.loadStrategies();
-            } else {
-                this.showError(result.message);
-            }
-            
-        } catch (error) {
-            console.error('Failed to stop strategy:', error);
-            this.showError('Failed to stop strategy');
-        }
-    }
-
-    viewStrategy(strategyId) {
-        // Navigate to strategy details page or show modal
-        this.showNotification('Strategy details feature coming soon', 'info');
+        document.getElementById('loading-overlay').style.display = 'none';
     }
 }
 
