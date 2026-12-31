@@ -74,7 +74,9 @@ class TradingDashboard {
     }
 
     setDefaultDates() {
-        const day = d => d.toISOString().slice(0, 10);
+        // Local date. toISOString would give the UTC date, which is tomorrow in a US evening
+        const day = d => [d.getFullYear(), d.getMonth() + 1, d.getDate()]
+            .map(n => String(n).padStart(2, '0')).join('-');
         const end = new Date();
         const start = new Date(end);
         start.setFullYear(start.getFullYear() - 1);

@@ -11,7 +11,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -21,6 +21,10 @@ from .utils.exceptions import DataFetchError, ValidationError
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9^][A-Z0-9.\-=^]{0,14}$")
 CRYPTO_PATTERN = re.compile(r"^[A-Z0-9]{2,10}(USDT|USDC|USD)$")
 PRICE_COLUMNS = ['open', 'high', 'low', 'close', 'volume']
+
+# Longer holes in daily bars mean missing data. The longest market closure
+# in recent decades, September 2001, left 7 days between two bars.
+MAX_GAP_DAYS = 10
 
 # period -> (days to fetch, bar interval)
 PERIODS = {
@@ -123,7 +127,30 @@ class MarketData:
         df = df[~df.index.duplicated(keep='last')].sort_index()
         df = df.dropna(subset=['open', 'high', 'low', 'close'])
         df.index.name = 'date'
-        return df[df.index < last]
+        df = df[df.index < last]
+        if interval == '1d':
+            self._check_gaps(symbol, df, min(last, datetime.now()))
+        return df
+
+    @staticmethod
+    def _check_gaps(symbol: str, df: pd.DataFrame, end: datetime) -> None:
+        """Raise ValidationError when daily bars have a long hole or stop early"""
+        if df.empty:
+            raise DataFetchError(f"No price data for {symbol}")
+        limit = pd.Timedelta(days=MAX_GAP_DAYS)
+        hint = (f" {symbol}T may have prices for these dates."
+                if is_crypto(symbol) and symbol.endswith('USD') else "")
+        steps = df.index.to_series().diff()
+        if (steps > limit).any():
+            after = steps[steps > limit].index[-1]
+            before = df.index[df.index.get_loc(after) - 1]
+            raise ValidationError(
+                f"{symbol} has no prices between {before:%Y-%m-%d} and {after:%Y-%m-%d}. "
+                f"Choose dates outside this gap.{hint}")
+        if end - df.index[-1] > limit:
+            raise ValidationError(
+                f"{symbol} has no prices after {df.index[-1]:%Y-%m-%d}. "
+                f"Choose an earlier end date.{hint}")
 
     def _load_binance(self, symbol, first, last, interval):
         # The exchange returns at most 1000 bars a call
@@ -150,6 +177,9 @@ class MarketData:
             raise ValidationError(f"Unknown period: {period[:10]!r}. Use one of {', '.join(PERIODS)}")
         days, interval = PERIODS[period]
         end = datetime.now()
+        if is_crypto(normalize_symbol(symbol)):
+            # Crypto bars are in UTC, where the next day may have started
+            end = datetime.now(timezone.utc).replace(tzinfo=None)
         df = self.get_prices(symbol, end - timedelta(days=days), end, interval)
         if period == '1d':
             # Latest session, so that weekends and holidays still show a day

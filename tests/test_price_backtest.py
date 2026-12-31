@@ -1,5 +1,6 @@
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -136,6 +137,40 @@ class TestBinancePaging(unittest.TestCase):
         prices = market.get_prices('btcusd', datetime(2020, 1, 1), datetime(2024, 1, 1))
         self.assertEqual(len(prices), 1462)
         self.assertTrue(prices.index.is_unique)
+
+    def test_period_uses_the_utc_day(self):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):  # 22:46 in New York, 03:46 UTC the next day
+                return cls(2026, 12, 31, 3, 46, tzinfo=tz) if tz else cls(2026, 12, 30, 22, 46)
+
+        ends = []
+
+        class FakeBinance:
+            def fetch_historical_data(self, symbol, interval, start_time, end_time, limit):
+                ends.append(end_time)
+                index = pd.date_range('2026-12-30', '2026-12-31 03:45', freq='5min')
+                return pd.DataFrame({c: 1.0 for c in ('open', 'high', 'low', 'close', 'volume')}, index=index)
+
+        with mock.patch('data_service.market_data.datetime', Clock):
+            prices = MarketData(binance=FakeBinance()).get_period('BTCUSD', '1d')
+        self.assertEqual(ends[0], datetime(2027, 1, 1, tzinfo=timezone.utc))
+        self.assertEqual(prices.index[-1], pd.Timestamp('2026-12-31 03:45'))
+
+    def test_hole_in_daily_bars_is_refused(self):
+        class FakeBinance:
+            def fetch_historical_data(self, symbol, interval, start_time, end_time, limit):
+                index = pd.date_range('2022-01-01', '2023-07-14').append(
+                    pd.date_range('2025-02-19', '2025-12-31'))
+                index = index[(index >= start_time.replace(tzinfo=None)) & (index < end_time.replace(tzinfo=None))]
+                return pd.DataFrame({c: 1.0 for c in ('open', 'high', 'low', 'close', 'volume')}, index=index)
+
+        market = MarketData(binance=FakeBinance())
+        with self.assertRaisesRegex(ValidationError, '2023-07-14 and 2025-02-19.*BTCUSDT'):
+            run_price_backtest(market, 'buy-and-hold', ['BTCUSD'], datetime(2022, 6, 1), datetime(2025, 12, 1))
+        with self.assertRaisesRegex(ValidationError, 'after 2023-07-14'):
+            run_price_backtest(market, 'buy-and-hold', ['BTCUSD'], datetime(2022, 6, 1), datetime(2024, 1, 1))
+        run_price_backtest(market, 'buy-and-hold', ['BTCUSD'], datetime(2025, 6, 1), datetime(2025, 12, 1))
 
     def test_crypto_symbols(self):
         self.assertTrue(is_crypto('BTCUSD'))

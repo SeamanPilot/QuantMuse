@@ -465,7 +465,7 @@ class TradingDashboard:
                 try:
                     prices = self.market.get_period(symbol, '1m')
                     st.success(f"{name}: works. Last {symbol} bar: {prices.index[-1]:%Y-%m-%d}")
-                except DataFetchError as e:
+                except (ValidationError, DataFetchError) as e:
                     st.error(f"{name}: {e}")
 
     def _equity_figure(self, results):
