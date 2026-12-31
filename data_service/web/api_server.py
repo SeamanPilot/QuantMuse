@@ -24,7 +24,6 @@ try:
     from ..ai import LLMIntegration, NLPProcessor, SentimentFactorCalculator
     from ..fetchers import YahooFetcher, BinanceFetcher
     from ..storage import DatabaseManager
-    from ..utils import Logger
 except ImportError as e:
     logging.error(f"Failed to import trading modules: {e}")
 
@@ -92,25 +91,29 @@ class APIServer:
     
     def _initialize_components(self):
         """Initialize trading system components"""
-        try:
-            self.backtest_engine = BacktestEngine()
-            self.performance_analyzer = PerformanceAnalyzer()
-            self.factor_calculator = FactorCalculator()
-            self.factor_screener = FactorScreener()
-            self.factor_backtest = FactorBacktest()
-            self.strategy_registry = StrategyRegistry()
-            self.llm_integration = LLMIntegration()
-            self.nlp_processor = NLPProcessor()
-            self.sentiment_calculator = SentimentFactorCalculator()
-            self.yahoo_fetcher = YahooFetcher()
-            self.binance_fetcher = BinanceFetcher()
-            self.db_manager = DatabaseManager()
-            
-            self.logger.info("Trading system components initialized successfully")
-            
-        except Exception as e:
-            self.logger.error(f"Failed to initialize components: {e}")
-    
+        # Build each component on its own, so that a missing API key or network
+        # access only disables that component instead of all the ones after it.
+        components = {
+            'backtest_engine': lambda: BacktestEngine(),
+            'performance_analyzer': lambda: PerformanceAnalyzer(),
+            'factor_calculator': lambda: FactorCalculator(),
+            'factor_screener': lambda: FactorScreener(),
+            'factor_backtest': lambda: FactorBacktest(),
+            'strategy_registry': lambda: StrategyRegistry(),
+            'llm_integration': lambda: LLMIntegration(),
+            'nlp_processor': lambda: NLPProcessor(),
+            'sentiment_calculator': lambda: SentimentFactorCalculator(),
+            'yahoo_fetcher': lambda: YahooFetcher(),
+            'binance_fetcher': lambda: BinanceFetcher(),
+            'db_manager': lambda: DatabaseManager(),
+        }
+        for name, build in components.items():
+            try:
+                setattr(self, name, build())
+            except Exception as e:
+                setattr(self, name, None)
+                self.logger.warning(f"Component {name} unavailable: {e}")
+
     def _setup_routes(self):
         """Setup API routes"""
         
@@ -336,9 +339,12 @@ class APIServer:
             self.app,
             host=self.host,
             port=self.port,
-            debug=debug,
-            log_level="info"
+            log_level="debug" if debug else "info"
         )
+
+def create_app() -> FastAPI:
+    """App factory for uvicorn"""
+    return APIServer().app
 
 def main():
     """Main function to run the API server"""

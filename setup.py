@@ -12,6 +12,8 @@ setup(
         'websockets>=10.0',
         'aiohttp>=3.8.0',
         'alpha_vantage',
+        'yfinance',
+        'scipy',
         'fastapi',
         'uvicorn',
         'redis',

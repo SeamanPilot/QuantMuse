@@ -12,7 +12,7 @@ class TestBinanceFetcher(unittest.TestCase):
     def setUp(self):
         """Set up test fixtures"""
         # Create patchers
-        self.client_patcher = patch('binance.client.Client')
+        self.client_patcher = patch('data_service.fetchers.binance_fetcher.Client')
         self.requests_patcher = patch('binance.client.requests.get')
         
         # Start patchers
@@ -83,6 +83,13 @@ class TestBinanceFetcher(unittest.TestCase):
         
         with self.assertRaises(Exception):
             self.fetcher.fetch_historical_data("")
+
+    def test_current_price(self):
+        """Test current price fetching"""
+        self.mock_client_instance.get_symbol_ticker.return_value = {
+            'symbol': 'BTCUSD', 'price': '8150.50'
+        }
+        self.assertEqual(self.fetcher.get_current_price("BTCUSD"), 8150.5)
 
     def test_market_depth(self):
         """Test market depth fetching"""
