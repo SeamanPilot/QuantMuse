@@ -15,6 +15,7 @@ import logging
 from datetime import datetime, timedelta
 import asyncio
 import json
+from pathlib import Path
 
 # Import our trading system modules
 try:
@@ -27,11 +28,13 @@ try:
 except ImportError as e:
     logging.error(f"Failed to import trading modules: {e}")
 
+STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
+
 # Pydantic models for API requests/responses
 class StrategyRequest(BaseModel):
     strategy_name: str
     symbols: List[str]
-    parameters: Dict[str, Any]
+    parameters: Dict[str, Any] = {}
     start_date: str
     end_date: str
     initial_capital: float = 100000.0
@@ -87,7 +90,7 @@ class APIServer:
         self._setup_routes()
         
         # Mount static files for frontend
-        self.app.mount("/static", StaticFiles(directory="static"), name="static")
+        self.app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     
     def _initialize_components(self):
         """Initialize trading system components"""
@@ -120,23 +123,7 @@ class APIServer:
         @self.app.get("/", response_class=HTMLResponse)
         async def root():
             """Serve the main dashboard page"""
-            return """
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <title>Trading System Dashboard</title>
-                <meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1">
-                <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
-                <link href="https://cdn.jsdelivr.net/npm/boxicons@2.0.7/css/boxicons.min.css" rel="stylesheet">
-            </head>
-            <body>
-                <div id="app"></div>
-                <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
-                <script src="/static/js/app.js"></script>
-            </body>
-            </html>
-            """
+            return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         
         @self.app.get("/api/health")
         async def health_check():
