@@ -6,11 +6,10 @@ A comprehensive Streamlit dashboard for trading system visualization
 
 import streamlit as st
 import pandas as pd
-import numpy as np
 import plotly.graph_objects as go
-import plotly.express as px
 from datetime import datetime, timedelta
 import logging
+import platform
 import sys
 import os
 
@@ -18,12 +17,11 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 try:
-    from data_service.backtest import BacktestEngine, PerformanceAnalyzer
+    from data_service.backtest import STRATEGIES, run_price_backtest
     from data_service.dashboard.charts import ChartGenerator
-    from data_service.dashboard.widgets import DashboardWidgets
-    from data_service.factors import FactorCalculator, FactorBacktest
-    from data_service.strategies import StrategyRegistry
-    from data_service.ai import NLPProcessor, SentimentFactorCalculator
+    from data_service.ai import NLPProcessor
+    from data_service.market_data import MarketData, is_crypto, normalize_symbol, risk_summary
+    from data_service.utils.exceptions import DataFetchError, ValidationError
 except ImportError as e:
     st.error(f"Failed to import required modules: {e}")
     st.info("Please install required dependencies: pip install -e .[ai,visualization]")
@@ -33,19 +31,37 @@ except ImportError as e:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+REBALANCE_OPTIONS = ["Daily", "Weekly", "Monthly", "Quarterly", "Never"]
+TIMEFRAMES = {"1D": "1d", "1W": "1w", "1M": "1m", "3M": "3m", "6M": "6m", "1Y": "1y"}
+
+
+@st.cache_resource
+def get_market() -> MarketData:
+    """One price source for all sessions, so that they share its cache"""
+    return MarketData()
+
+
+@st.cache_resource
+def get_nlp_processor() -> NLPProcessor:
+    """Loading the language models is slow, so do it once"""
+    return NLPProcessor()
+
+
+def ratio(value) -> str:
+    return "n/a" if value is None or pd.isna(value) else f"{value:.2f}"
+
+
+def percent(value) -> str:
+    return "n/a" if value is None or pd.isna(value) else f"{value:.2%}"
+
+
 class TradingDashboard:
     """Main trading dashboard application"""
     
     def __init__(self):
         self.chart_generator = ChartGenerator()
-        self.widgets = DashboardWidgets()
-        self.performance_analyzer = PerformanceAnalyzer()
-        self.backtest_engine = BacktestEngine()
-        self.factor_calculator = FactorCalculator()
-        self.factor_backtest = FactorBacktest()
-        self.nlp_processor = NLPProcessor()
-        self.sentiment_calculator = SentimentFactorCalculator()
-        
+        self.market = get_market()
+
     def run(self):
         """Run the dashboard application"""
         st.set_page_config(
@@ -125,8 +141,9 @@ class TradingDashboard:
         
         # Strategy selector
         st.sidebar.subheader("🎯 Strategy")
-        strategy_options = ["Momentum Strategy", "Value Strategy", "Mean Reversion", "Custom"]
-        selected_strategy = st.sidebar.selectbox("Select Strategy", strategy_options)
+        selected_strategy = st.sidebar.selectbox(
+            "Select Strategy", list(STRATEGIES), format_func=lambda key: STRATEGIES[key]['name'])
+        st.sidebar.caption(STRATEGIES[selected_strategy]['description'])
         
         # Symbols selector
         st.sidebar.subheader("📈 Symbols")
@@ -135,6 +152,8 @@ class TradingDashboard:
             ["AAPL", "GOOGL", "MSFT", "TSLA", "AMZN", "NVDA", "META", "NFLX"],
             default=["AAPL", "GOOGL", "MSFT"]
         )
+        extra = st.sidebar.text_input("More symbols", placeholder="SPY, BTCUSD")
+        symbols = symbols + [t.strip().upper() for t in extra.split(",") if t.strip()]
         
         # Initial capital
         st.sidebar.subheader("💰 Capital")
@@ -155,178 +174,172 @@ class TradingDashboard:
             'initial_capital': initial_capital
         })
     
+    def _run_backtest(self, strategy, commission_rate=0.001, parameters=None):
+        """Run a backtest with the sidebar settings. Shows the error and returns None on failure."""
+        state = st.session_state
+        try:
+            return run_price_backtest(
+                self.market, strategy, state['symbols'],
+                datetime.combine(state['start_date'], datetime.min.time()),
+                datetime.combine(state['end_date'], datetime.min.time()),
+                state['initial_capital'], commission_rate, parameters)
+        except (ValidationError, DataFetchError) as e:
+            st.error(str(e))
+            return None
+
     def _show_performance_analysis(self):
         """Show performance analysis tab"""
         st.header("📊 Performance Analysis")
-        
-        # Generate sample data for demonstration
-        sample_data = self._generate_sample_performance_data()
-        
+
+        with st.spinner("Loading prices..."):
+            results = self._run_backtest(st.session_state['selected_strategy'])
+        if results is None:
+            return
+        st.caption(
+            f"Simulated {results['strategy_name']} on real daily closes for {', '.join(results['symbols'])}. "
+            "0.1% commission, no slippage or taxes. Not a real account.")
+
+        curve = results['equity_curve']['total_value']
+        returns = curve.pct_change().dropna()
+        drawdown = curve / curve.cummax() - 1
+
         # Performance metrics
         col1, col2, col3, col4 = st.columns(4)
-        
-        with col1:
-            st.metric(
-                "Total Return",
-                f"{sample_data['total_return']:.2%}",
-                f"{sample_data['total_return_delta']:+.2%}"
-            )
-        
-        with col2:
-            st.metric(
-                "Sharpe Ratio",
-                f"{sample_data['sharpe_ratio']:.2f}",
-                f"{sample_data['sharpe_delta']:+.2f}"
-            )
-        
-        with col3:
-            st.metric(
-                "Max Drawdown",
-                f"{sample_data['max_drawdown']:.2%}",
-                f"{sample_data['drawdown_delta']:+.2%}"
-            )
-        
-        with col4:
-            st.metric(
-                "Win Rate",
-                f"{sample_data['win_rate']:.1%}",
-                f"{sample_data['win_rate_delta']:+.1%}"
-            )
-        
+        col1.metric("Total Return", percent(results['total_return']),
+                    f"{results['total_return'] - results['benchmark_return']:+.2%} vs buy and hold")
+        col2.metric("Sharpe Ratio", ratio(results['sharpe_ratio']))
+        col3.metric("Max Drawdown", percent(results['max_drawdown']))
+        col4.metric("Win Rate", percent(results['win_rate']), help="Share of sells that made money")
+
         # Charts
         col1, col2 = st.columns(2)
-        
+
         with col1:
             st.subheader("📈 Equity Curve")
-            equity_fig = self.chart_generator.create_equity_curve(sample_data['equity_data'])
-            st.plotly_chart(equity_fig, use_container_width=True)
-        
+            st.plotly_chart(self._equity_figure(results), width="stretch", key="performance_equity")
+
         with col2:
             st.subheader("📉 Drawdown Analysis")
-            drawdown_fig = self.chart_generator.create_drawdown_chart(sample_data['drawdown_data'])
-            st.plotly_chart(drawdown_fig, use_container_width=True)
-        
+            st.plotly_chart(self.chart_generator.create_drawdown_chart(drawdown), width="stretch")
+
         # Additional charts
         col1, col2 = st.columns(2)
-        
+
         with col1:
             st.subheader("📊 Returns Distribution")
-            returns_fig = self.chart_generator.create_returns_distribution(sample_data['returns'])
-            st.plotly_chart(returns_fig, use_container_width=True)
-        
+            st.plotly_chart(self.chart_generator.create_returns_distribution(returns), width="stretch")
+
         with col2:
             st.subheader("📈 Rolling Metrics")
-            rolling_fig = self.chart_generator.create_rolling_metrics(sample_data['returns'])
-            st.plotly_chart(rolling_fig, use_container_width=True)
-        
+            if len(returns) > 60:
+                st.plotly_chart(self.chart_generator.create_rolling_metrics(returns, window=60), width="stretch")
+            else:
+                st.info("Rolling metrics need more than 60 trading days.")
+
         # Performance table
         st.subheader("📋 Detailed Performance Metrics")
+        drop = abs(results['max_drawdown'])
         metrics_df = pd.DataFrame([
-            ["Total Return", f"{sample_data['total_return']:.2%}"],
-            ["Annualized Return", f"{sample_data['annualized_return']:.2%}"],
-            ["Volatility", f"{sample_data['volatility']:.2%}"],
-            ["Sharpe Ratio", f"{sample_data['sharpe_ratio']:.2f}"],
-            ["Sortino Ratio", f"{sample_data['sortino_ratio']:.2f}"],
-            ["Max Drawdown", f"{sample_data['max_drawdown']:.2%}"],
-            ["Calmar Ratio", f"{sample_data['calmar_ratio']:.2f}"],
-            ["Win Rate", f"{sample_data['win_rate']:.1%}"],
-            ["Profit Factor", f"{sample_data['profit_factor']:.2f}"],
-            ["Total Trades", str(sample_data['total_trades'])],
+            ["Total Return", percent(results['total_return'])],
+            ["Buy and Hold Return", percent(results['benchmark_return'])],
+            ["Annualized Return", percent(results['annualized_return'])],
+            ["Volatility", percent(results['volatility'])],
+            ["Sharpe Ratio", ratio(results['sharpe_ratio'])],
+            ["Max Drawdown", percent(results['max_drawdown'])],
+            ["Calmar Ratio", ratio(results['annualized_return'] / drop if drop else None)],
+            ["Win Rate", percent(results['win_rate'])],
+            ["Profit Factor", ratio(results['profit_factor'])],
+            ["Total Trades", str(results['total_trades'])],
         ], columns=["Metric", "Value"])
-        
-        st.dataframe(metrics_df, use_container_width=True)
-    
+
+        st.dataframe(metrics_df, width="stretch")
+
     def _show_strategy_backtest(self):
         """Show strategy backtest tab"""
         st.header("🎯 Strategy Backtest")
-        
+        st.caption("Uses the symbols, dates and capital from the sidebar.")
+
         # Strategy configuration
         col1, col2 = st.columns(2)
-        
+        parameters = {}
+
         with col1:
             st.subheader("⚙️ Strategy Parameters")
-            
-            # Strategy type
-            strategy_type = st.selectbox(
-                "Strategy Type",
-                ["Momentum", "Mean Reversion", "Value", "Multi-Factor"]
-            )
-            
-            # Parameters based on strategy type
-            if strategy_type == "Momentum":
-                lookback_period = st.slider("Lookback Period", 5, 252, 20)
-                momentum_threshold = st.slider("Momentum Threshold", 0.01, 0.10, 0.05, 0.01)
-            elif strategy_type == "Mean Reversion":
-                lookback_period = st.slider("Lookback Period", 5, 252, 20)
-                reversion_threshold = st.slider("Reversion Threshold", 1.0, 3.0, 2.0, 0.1)
-            elif strategy_type == "Value":
-                pe_ratio_max = st.slider("Max P/E Ratio", 10, 50, 25)
-                pb_ratio_max = st.slider("Max P/B Ratio", 1, 10, 3)
-            else:  # Multi-Factor
-                momentum_weight = st.slider("Momentum Weight", 0.0, 1.0, 0.5, 0.1)
-                value_weight = st.slider("Value Weight", 0.0, 1.0, 0.3, 0.1)
-                quality_weight = st.slider("Quality Weight", 0.0, 1.0, 0.2, 0.1)
-        
+
+            strategy = st.selectbox(
+                "Strategy Type", list(STRATEGIES), format_func=lambda key: STRATEGIES[key]['name'])
+            defaults = STRATEGIES[strategy]['defaults']
+
+            if strategy != 'buy-and-hold':
+                parameters['lookback'] = st.slider(
+                    "Lookback (trading days)", 5, 252, defaults['lookback'], key=f"lookback_{strategy}")
+            if strategy == 'momentum':
+                parameters['threshold'] = st.slider("Minimum past return (%)", 0, 50, 0) / 100
+            elif strategy == 'mean-reversion':
+                parameters['threshold'] = st.slider(
+                    "Entry distance below average (standard deviations)", 1.0, 3.0, 2.0, 0.1)
+
         with col2:
             st.subheader("📊 Backtest Settings")
-            
-            # Commission rate
+
             commission_rate = st.slider("Commission Rate (%)", 0.0, 1.0, 0.1, 0.01) / 100
-            
-            # Rebalancing frequency
-            rebalance_freq = st.selectbox(
-                "Rebalancing Frequency",
-                ["Daily", "Weekly", "Monthly", "Quarterly"]
-            )
-            
-            # Position sizing
-            position_size = st.slider("Position Size (%)", 1, 100, 10)
-        
+            rebalance = st.selectbox(
+                "Rebalancing Frequency", REBALANCE_OPTIONS,
+                index=REBALANCE_OPTIONS.index(defaults['rebalance'].capitalize()),
+                key=f"rebalance_{strategy}")
+            parameters['rebalance'] = rebalance.lower()
+            parameters['max_weight'] = st.slider("Largest position per symbol (%)", 1, 100, 100) / 100
+
         # Run backtest button
         if st.button("🚀 Run Backtest", type="primary"):
             with st.spinner("Running backtest..."):
-                # Generate sample backtest results
-                backtest_results = self._generate_sample_backtest_results()
-                
-                # Display results
-                self._display_backtest_results(backtest_results)
-    
+                results = self._run_backtest(strategy, commission_rate, parameters)
+            if results is not None:
+                self._display_backtest_results(results)
+
     def _show_market_data(self):
         """Show market data tab"""
         st.header("📈 Market Data")
-        
+
         # Symbol selector
-        symbol = st.selectbox("Select Symbol", st.session_state.get('symbols', ['AAPL']))
-        
+        symbol = st.selectbox("Select Symbol", st.session_state['symbols'] or ['AAPL'])
+
         # Timeframe selector
-        timeframe = st.selectbox("Timeframe", ["1D", "1W", "1M", "3M", "6M", "1Y"])
-        
-        # Generate sample market data
-        market_data = self._generate_sample_market_data(symbol)
-        
+        timeframe = st.selectbox("Timeframe", list(TIMEFRAMES), index=len(TIMEFRAMES) - 1)
+
+        try:
+            market_data = self.market.get_period(symbol, TIMEFRAMES[timeframe])
+            daily = self.market.get_period(symbol, '1y')
+        except (ValidationError, DataFetchError) as e:
+            st.error(str(e))
+            return
+        crypto = is_crypto(normalize_symbol(symbol))
+        st.caption(f"Source: {'Binance US, UTC' if crypto else 'Yahoo Finance, exchange time'}. "
+                   f"Last bar: {market_data.index[-1]:%Y-%m-%d %H:%M}")
+
         # Price chart
         st.subheader(f"📊 {symbol} Price Chart")
         price_fig = self.chart_generator.create_real_time_price_chart(market_data, symbol)
-        st.plotly_chart(price_fig, use_container_width=True)
-        
+        st.plotly_chart(price_fig, width="stretch")
+
         # Technical indicators
         col1, col2 = st.columns(2)
-        
+
         with col1:
             st.subheader("📈 Technical Indicators")
-            
+
             # RSI
-            rsi_data = self._calculate_rsi(market_data['close'])
+            rsi_data = self._calculate_rsi(daily['close'])
             rsi_fig = go.Figure()
-            rsi_fig.add_trace(go.Scatter(x=market_data.index, y=rsi_data, name='RSI'))
+            rsi_fig.add_trace(go.Scatter(x=daily.index, y=rsi_data, name='RSI'))
             rsi_fig.add_hline(y=70, line_dash="dash", line_color="red", name="Overbought")
             rsi_fig.add_hline(y=30, line_dash="dash", line_color="green", name="Oversold")
-            rsi_fig.update_layout(title="RSI", height=300)
-            st.plotly_chart(rsi_fig, use_container_width=True)
-        
+            rsi_fig.update_layout(title="RSI (14 days, last year)", height=300)
+            st.plotly_chart(rsi_fig, width="stretch")
+
         with col2:
             st.subheader("📊 Volume Analysis")
-            
+
             # Volume chart
             volume_fig = go.Figure()
             volume_fig.add_trace(go.Bar(
@@ -336,28 +349,19 @@ class TradingDashboard:
                 marker_color='rgba(0, 128, 255, 0.6)'
             ))
             volume_fig.update_layout(title="Trading Volume", height=300)
-            st.plotly_chart(volume_fig, use_container_width=True)
-        
+            st.plotly_chart(volume_fig, width="stretch")
+
         # Market statistics
         st.subheader("📋 Market Statistics")
-        
+        close = daily['close']
+        volatility = close.pct_change().std() * (365 if crypto else 252) ** 0.5
+
         col1, col2, col3, col4 = st.columns(4)
-        
-        with col1:
-            st.metric("Current Price", f"${market_data['close'].iloc[-1]:.2f}")
-        
-        with col2:
-            daily_return = (market_data['close'].iloc[-1] / market_data['close'].iloc[-2] - 1) * 100
-            st.metric("Daily Return", f"{daily_return:.2f}%")
-        
-        with col3:
-            volatility = market_data['close'].pct_change().std() * np.sqrt(252) * 100
-            st.metric("Volatility", f"{volatility:.2f}%")
-        
-        with col4:
-            avg_volume = market_data['volume'].mean()
-            st.metric("Avg Volume", f"{avg_volume:,.0f}")
-    
+        col1.metric("Last Price", f"${market_data['close'].iloc[-1]:,.2f}")
+        col2.metric("Daily Return", percent(close.iloc[-1] / close.iloc[-2] - 1 if len(close) > 1 else None))
+        col3.metric("Volatility (1 year)", percent(volatility))
+        col4.metric("Avg Daily Volume", f"{daily['volume'].mean():,.0f}")
+
     def _show_ai_analysis(self):
         """Show AI analysis tab"""
         st.header("🤖 AI Analysis")
@@ -375,7 +379,7 @@ class TradingDashboard:
         if st.button("🔍 Analyze Sentiment"):
             with st.spinner("Analyzing sentiment..."):
                 # Process text
-                processed = self.nlp_processor.preprocess_text(text_input)
+                processed = get_nlp_processor().preprocess_text(text_input)
                 
                 # Display results
                 col1, col2, col3 = st.columns(3)
@@ -411,183 +415,66 @@ class TradingDashboard:
         # Factor Analysis
         st.subheader("📈 Factor Analysis")
         
-        # Factor selection
-        factors = st.multiselect(
-            "Select Factors to Analyze",
-            ["Momentum", "Value", "Quality", "Size", "Volatility", "Sentiment"],
-            default=["Momentum", "Value"]
-        )
-        
+        st.caption("Real figures for the symbols and dates in the sidebar. "
+                   "Earnings yield and market cap are today's values from Yahoo.")
+
         if st.button("📊 Analyze Factors"):
             with st.spinner("Analyzing factors..."):
-                # Generate sample factor data
-                factor_data = self._generate_sample_factor_data()
-                
-                # Display factor performance
-                st.subheader("📊 Factor Performance")
-                
-                # Factor performance table
-                factor_perf_df = pd.DataFrame([
-                    ["Momentum", 0.15, 0.08, 1.88, 0.65],
-                    ["Value", 0.12, 0.06, 2.00, 0.58],
-                    ["Quality", 0.10, 0.05, 2.00, 0.52],
-                    ["Size", 0.08, 0.07, 1.14, 0.45],
-                ], columns=["Factor", "Return", "Volatility", "Sharpe", "IC"])
-                
-                st.dataframe(factor_perf_df, use_container_width=True)
-                
-                # Factor correlation heatmap
-                st.subheader("🔥 Factor Correlation")
-                correlation_data = np.random.rand(4, 4)
-                correlation_data = (correlation_data + correlation_data.T) / 2
-                np.fill_diagonal(correlation_data, 1)
-                
-                corr_fig = px.imshow(
-                    correlation_data,
-                    labels=dict(x="Factor", y="Factor", color="Correlation"),
-                    x=["Momentum", "Value", "Quality", "Size"],
-                    y=["Momentum", "Value", "Quality", "Size"],
-                    color_continuous_scale="RdBu",
-                    aspect="auto"
-                )
-                st.plotly_chart(corr_fig, use_container_width=True)
-    
+                rows = []
+                for symbol in st.session_state['symbols']:
+                    try:
+                        rows.append(self._factor_row(symbol))
+                    except (ValidationError, DataFetchError) as e:
+                        st.warning(f"{symbol}: {e}")
+                if rows:
+                    st.dataframe(pd.DataFrame(rows), width="stretch")
+
+    def _factor_row(self, symbol):
+        """Factor values of one symbol"""
+        symbol = normalize_symbol(symbol)
+        crypto = is_crypto(symbol)
+        prices = self.market.get_prices(
+            symbol,
+            datetime.combine(st.session_state['start_date'], datetime.min.time()),
+            datetime.combine(st.session_state['end_date'], datetime.min.time()))
+        risk = risk_summary(prices, 365 if crypto else 252)
+        info = {} if crypto else self.market.get_fundamentals(symbol)
+        pe, size = info.get('pe_ratio'), info.get('market_cap')
+        return {
+            "Symbol": symbol,
+            "Momentum (return)": percent(risk['period_return']),
+            "Volatility": percent(risk['volatility']),
+            "Max Drawdown": percent(risk['max_drawdown']),
+            "Value (earnings yield)": percent(1 / pe if pe else None),
+            "Size (market cap)": f"${size / 1e9:,.1f}B" if size else "n/a",
+        }
+
     def _show_system_status(self):
         """Show system status tab"""
         st.header("⚙️ System Status")
-        
-        # System metrics
-        col1, col2, col3, col4 = st.columns(4)
-        
-        with col1:
-            st.metric("CPU Usage", "45%", "5%")
-        
-        with col2:
-            st.metric("Memory Usage", "2.3 GB", "0.2 GB")
-        
-        with col3:
-            st.metric("Active Connections", "12", "2")
-        
-        with col4:
-            st.metric("API Calls/min", "156", "23")
-        
-        # System health
-        st.subheader("🏥 System Health")
-        
-        # Health indicators
-        health_data = {
-            "Database Connection": "✅ Healthy",
-            "API Services": "✅ Healthy", 
-            "Data Feeds": "✅ Healthy",
-            "Strategy Engine": "✅ Healthy",
-            "Risk Management": "✅ Healthy",
-            "Order Execution": "⚠️ Warning",
-            "Cache System": "✅ Healthy"
-        }
-        
-        for service, status in health_data.items():
-            if "✅" in status:
-                st.success(f"{service}: {status}")
-            elif "⚠️" in status:
-                st.warning(f"{service}: {status}")
-            else:
-                st.error(f"{service}: {status}")
-        
-        # Recent logs
-        st.subheader("📋 Recent Logs")
-        
-        logs = [
-            ("2024-01-15 10:30:15", "INFO", "Strategy execution completed successfully"),
-            ("2024-01-15 10:29:45", "INFO", "Market data updated for AAPL, GOOGL, MSFT"),
-            ("2024-01-15 10:29:30", "WARNING", "High latency detected in order execution"),
-            ("2024-01-15 10:28:15", "INFO", "Risk check passed for new order"),
-            ("2024-01-15 10:27:30", "INFO", "Sentiment analysis completed for 50 news articles")
-        ]
-        
-        log_df = pd.DataFrame(logs, columns=["Timestamp", "Level", "Message"])
-        st.dataframe(log_df, use_container_width=True)
-    
-    def _generate_sample_performance_data(self):
-        """Generate sample performance data for demonstration"""
-        dates = pd.date_range(start='2023-01-01', end='2024-01-15', freq='D')
-        np.random.seed(42)
-        
-        # Generate equity curve
-        returns = np.random.normal(0.0005, 0.02, len(dates))
-        equity = 100000 * np.cumprod(1 + returns)
-        equity_data = pd.DataFrame({'equity': equity}, index=dates)
-        
-        # Calculate metrics
-        total_return = (equity[-1] / equity[0] - 1)
-        annualized_return = total_return * 252 / len(dates)
-        volatility = np.std(returns) * np.sqrt(252)
-        sharpe_ratio = annualized_return / volatility if volatility > 0 else 0
-        
-        # Calculate drawdown
-        equity_series = equity_data['equity']
-        peak = equity_series.expanding().max()
-        drawdown = (equity_series - peak) / peak
-        
-        return {
-            'equity_data': equity_data,
-            'drawdown_data': drawdown,
-            'returns': pd.Series(returns, index=dates),
-            'total_return': total_return,
-            'total_return_delta': 0.05,
-            'annualized_return': annualized_return,
-            'volatility': volatility,
-            'sharpe_ratio': sharpe_ratio,
-            'sharpe_delta': 0.1,
-            'sortino_ratio': sharpe_ratio * 1.1,
-            'max_drawdown': drawdown.min(),
-            'drawdown_delta': 0.02,
-            'calmar_ratio': annualized_return / abs(drawdown.min()) if drawdown.min() != 0 else 0,
-            'win_rate': 0.58,
-            'win_rate_delta': 0.03,
-            'profit_factor': 1.45,
-            'total_trades': 156
-        }
-    
-    def _generate_sample_backtest_results(self):
-        """Generate sample backtest results"""
-        return {
-            'total_return': 0.25,
-            'sharpe_ratio': 1.8,
-            'max_drawdown': -0.12,
-            'win_rate': 0.65,
-            'total_trades': 89,
-            'equity_curve': self._generate_sample_performance_data()['equity_data']
-        }
-    
-    def _generate_sample_market_data(self, symbol):
-        """Generate sample market data"""
-        dates = pd.date_range(start='2023-01-01', end='2024-01-15', freq='D')
-        np.random.seed(42)
-        
-        # Generate price data
-        returns = np.random.normal(0.0005, 0.02, len(dates))
-        prices = 100 * np.cumprod(1 + returns)
-        
-        # Generate volume data
-        volume = np.random.lognormal(10, 0.5, len(dates))
-        
-        return pd.DataFrame({
-            'open': prices * (1 + np.random.normal(0, 0.005, len(dates))),
-            'high': prices * (1 + np.abs(np.random.normal(0, 0.01, len(dates)))),
-            'low': prices * (1 - np.abs(np.random.normal(0, 0.01, len(dates)))),
-            'close': prices,
-            'volume': volume
-        }, index=dates)
-    
-    def _generate_sample_factor_data(self):
-        """Generate sample factor data"""
-        return pd.DataFrame({
-            'momentum': np.random.normal(0, 1, 100),
-            'value': np.random.normal(0, 1, 100),
-            'quality': np.random.normal(0, 1, 100),
-            'size': np.random.normal(0, 1, 100)
-        })
-    
+        st.write(f"Python {platform.python_version()} on {platform.system()}")
+
+        if os.environ.get("OPENAI_API_KEY"):
+            st.success("OpenAI API key: set")
+        else:
+            st.info("OpenAI API key: not set. LLM features are off.")
+
+        st.subheader("🏥 Data Sources")
+        if st.button("Check data sources"):
+            for name, symbol in (("Yahoo Finance", "AAPL"), ("Binance US", "BTCUSD")):
+                try:
+                    prices = self.market.get_period(symbol, '1m')
+                    st.success(f"{name}: works. Last {symbol} bar: {prices.index[-1]:%Y-%m-%d}")
+                except DataFetchError as e:
+                    st.error(f"{name}: {e}")
+
+    def _equity_figure(self, results):
+        """Equity curve with buy and hold to compare"""
+        def frame(curve):
+            return pd.DataFrame({'equity': curve['total_value']})
+        return self.chart_generator.create_equity_curve(
+            frame(results['equity_curve']), frame(results['benchmark_curve']))
+
     def _calculate_rsi(self, prices, period=14):
         """Calculate RSI indicator"""
         delta = prices.diff()
@@ -599,27 +486,27 @@ class TradingDashboard:
     
     def _display_backtest_results(self, results):
         """Display backtest results"""
-        st.success("✅ Backtest completed successfully!")
-        
+        st.success(f"✅ {results['strategy_name']} on real prices for {', '.join(results['symbols'])}")
+
         # Results summary
         col1, col2, col3, col4 = st.columns(4)
-        
-        with col1:
-            st.metric("Total Return", f"{results['total_return']:.2%}")
-        
-        with col2:
-            st.metric("Sharpe Ratio", f"{results['sharpe_ratio']:.2f}")
-        
-        with col3:
-            st.metric("Max Drawdown", f"{results['max_drawdown']:.2%}")
-        
-        with col4:
-            st.metric("Win Rate", f"{results['win_rate']:.1%}")
-        
+        col1.metric("Total Return", percent(results['total_return']),
+                    f"{results['total_return'] - results['benchmark_return']:+.2%} vs buy and hold")
+        col2.metric("Sharpe Ratio", ratio(results['sharpe_ratio']))
+        col3.metric("Max Drawdown", percent(results['max_drawdown']))
+        col4.metric("Win Rate", percent(results['win_rate']), help="Share of sells that made money")
+
         # Equity curve
         st.subheader("📈 Backtest Results")
-        equity_fig = self.chart_generator.create_equity_curve(results['equity_curve'])
-        st.plotly_chart(equity_fig, use_container_width=True)
+        st.plotly_chart(self._equity_figure(results), width="stretch", key="backtest_equity")
+
+        # Trades
+        st.subheader("📋 Trades")
+        st.dataframe(pd.DataFrame([
+            {"Date": t.timestamp.date(), "Symbol": t.symbol, "Side": t.side,
+             "Quantity": t.quantity, "Price": t.price, "P&L": t.pnl}
+            for t in results['trades']
+        ]), width="stretch")
 
 def main():
     """Main function to run the dashboard"""

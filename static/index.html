@@ -76,8 +76,8 @@
     <!-- Main Content -->
     <div class="container-fluid mt-3">
         <!-- Dashboard Page -->
-        <div class="alert alert-warning" role="alert">
-            Demo data: strategy, backtest, portfolio, trade, chart and AI market analysis values on this page are samples, not real results.
+        <div class="alert alert-info" role="alert">
+            Prices come from Yahoo Finance and Binance US. Portfolio and trades are simulated: they show your latest backtest, not a real account.
         </div>
         <div id="dashboard-page" class="page active">
             <!-- System Status Row -->
@@ -91,7 +91,7 @@
                                 </div>
                                 <div class="flex-grow-1 ms-3">
                                     <h6 class="card-title mb-1">System Status</h6>
-                                    <h4 class="mb-0" id="system-status">Running</h4>
+                                    <h4 class="mb-0" id="system-status">-</h4>
                                 </div>
                             </div>
                         </div>
@@ -106,8 +106,8 @@
                                     <i class='bx bx-trending-up text-primary' style="font-size: 2rem;"></i>
                                 </div>
                                 <div class="flex-grow-1 ms-3">
-                                    <h6 class="card-title mb-1">Active Strategies</h6>
-                                    <h4 class="mb-0" id="active-strategies">3</h4>
+                                    <h6 class="card-title mb-1">Available Strategies</h6>
+                                    <h4 class="mb-0" id="active-strategies">-</h4>
                                 </div>
                             </div>
                         </div>
@@ -122,8 +122,8 @@
                                     <i class='bx bx-transfer text-warning' style="font-size: 2rem;"></i>
                                 </div>
                                 <div class="flex-grow-1 ms-3">
-                                    <h6 class="card-title mb-1">Total Trades</h6>
-                                    <h4 class="mb-0" id="total-trades">1,250</h4>
+                                    <h6 class="card-title mb-1">Backtest Trades</h6>
+                                    <h4 class="mb-0" id="total-trades">-</h4>
                                 </div>
                             </div>
                         </div>
@@ -138,8 +138,8 @@
                                     <i class='bx bx-wallet text-info' style="font-size: 2rem;"></i>
                                 </div>
                                 <div class="flex-grow-1 ms-3">
-                                    <h6 class="card-title mb-1">Portfolio Value</h6>
-                                    <h4 class="mb-0" id="portfolio-value">$125,000</h4>
+                                    <h6 class="card-title mb-1">Backtest Value</h6>
+                                    <h4 class="mb-0" id="portfolio-value">-</h4>
                                 </div>
                             </div>
                         </div>
@@ -157,7 +157,8 @@
                             </h5>
                         </div>
                         <div class="card-body">
-                            <canvas id="equity-chart" height="300"></canvas>
+                            <div id="equity-empty" class="text-muted">No backtest yet. Run one on the Analysis tab.</div>
+                            <div id="equity-box" style="height: 300px; display: none;"><canvas id="equity-chart"></canvas></div>
                         </div>
                     </div>
                 </div>
@@ -170,7 +171,8 @@
                             </h5>
                         </div>
                         <div class="card-body">
-                            <canvas id="allocation-chart" height="300"></canvas>
+                            <div id="allocation-empty" class="text-muted">No backtest yet.</div>
+                            <div id="allocation-box" style="height: 300px; display: none;"><canvas id="allocation-chart"></canvas></div>
                         </div>
                     </div>
                 </div>
@@ -182,7 +184,7 @@
                     <div class="card">
                         <div class="card-header">
                             <h5 class="card-title mb-0">
-                                <i class='bx bx-time'></i> Recent Activity
+                                <i class='bx bx-time'></i> Latest Backtest
                             </h5>
                         </div>
                         <div class="card-body">
@@ -205,11 +207,11 @@
                                 <table class="table table-sm">
                                     <thead>
                                         <tr>
-                                            <th>Time</th>
+                                            <th>Date</th>
                                             <th>Symbol</th>
                                             <th>Side</th>
                                             <th>Price</th>
-                                            <th>Status</th>
+                                            <th>P&amp;L</th>
                                         </tr>
                                     </thead>
                                     <tbody id="recent-trades">
@@ -324,7 +326,7 @@
                                     <i class='bx bx-bar-chart-alt-2'></i> Market Charts
                                 </h5>
                                 <div class="d-flex gap-2">
-                                    <input type="text" class="form-control form-control-sm" id="symbol-input" placeholder="Symbol (e.g., AAPL)" style="width: 150px;">
+                                    <input type="text" class="form-control form-control-sm" id="symbol-input" placeholder="AAPL or BTCUSD" style="width: 150px;">
                                     <select class="form-select form-select-sm" id="timeframe-select" style="width: 120px;">
                                         <option value="1d">1 Day</option>
                                         <option value="1w">1 Week</option>
@@ -371,14 +373,8 @@
                                     </div>
                                 </div>
                                 <div class="col-6">
-                                    <div class="form-check">
-                                        <input class="form-check-input" type="checkbox" id="show-rsi">
-                                        <label class="form-check-label" for="show-rsi">RSI</label>
-                                    </div>
-                                    <div class="form-check">
-                                        <input class="form-check-input" type="checkbox" id="show-macd">
-                                        <label class="form-check-label" for="show-macd">MACD</label>
-                                    </div>
+                                    <p class="mb-2"><strong>RSI 14:</strong> <span id="rsi-value">-</span></p>
+                                    <p class="mb-2"><strong>MACD:</strong> <span id="macd-value">-</span></p>
                                 </div>
                             </div>
                         </div>
@@ -451,7 +447,6 @@
                                     <select class="form-select" id="analysis-type">
                                         <option value="technical">Technical Analysis</option>
                                         <option value="fundamental">Fundamental Analysis</option>
-                                        <option value="sentiment">Sentiment Analysis</option>
                                         <option value="risk">Risk Assessment</option>
                                     </select>
                                 </div>
@@ -483,10 +478,7 @@
                                     <div class="col-md-3">
                                         <label class="form-label">Strategy</label>
                                         <select class="form-select" id="backtest-strategy" required>
-                                            <option value="">Select Strategy</option>
-                                            <option value="momentum">Momentum Strategy</option>
-                                            <option value="value">Value Strategy</option>
-                                            <option value="mean-reversion">Mean Reversion</option>
+                                            <!-- Filled from the API -->
                                         </select>
                                     </div>
                                     <div class="col-md-3">
@@ -500,6 +492,12 @@
                                     <div class="col-md-3">
                                         <label class="form-label">Initial Capital</label>
                                         <input type="number" class="form-control" id="backtest-capital" value="100000" required>
+                                    </div>
+                                </div>
+                                <div class="row mt-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label">Symbols</label>
+                                        <input type="text" class="form-control" id="backtest-symbols" value="AAPL, MSFT, GOOGL" required>
                                     </div>
                                 </div>
                                 <div class="mt-3">

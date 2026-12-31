@@ -15,6 +15,7 @@ class Trade:
     price: float
     order_id: str
     status: str = 'filled'
+    pnl: Optional[float] = None  # realized profit, sells only
 
 @dataclass
 class Position:
@@ -29,10 +30,13 @@ class BacktestEngine:
     """Backtesting engine for trading strategies"""
     
     def __init__(self, initial_capital: float = 100000.0, 
-                 commission_rate: float = 0.001):
+                 commission_rate: float = 0.001,
+                 periods_per_year: int = 252):
         self.initial_capital = initial_capital
         self.current_capital = initial_capital
         self.commission_rate = commission_rate
+        self.periods_per_year = periods_per_year
+        self.last_prices: Dict[str, float] = {}
         self.positions: Dict[str, Position] = {}
         self.trades: List[Trade] = []
         self.equity_curve: List[Dict[str, Any]] = []
@@ -43,6 +47,7 @@ class BacktestEngine:
         self.current_capital = self.initial_capital
         self.positions.clear()
         self.trades.clear()
+        self.last_prices.clear()
         self.equity_curve.clear()
         
     def run_backtest(self, data: pd.DataFrame, strategy_func: Callable,
@@ -69,6 +74,8 @@ class BacktestEngine:
         try:
             # Calculate commission
             commission = abs(quantity * price * self.commission_rate)
+            realized_pnl = None
+            self.last_prices[symbol] = price
             
             if side.lower() == 'buy':
                 # Check if we have enough capital
@@ -122,7 +129,8 @@ class BacktestEngine:
                 side=side,
                 quantity=quantity,
                 price=price,
-                order_id=f"order_{len(self.trades)}"
+                order_id=f"order_{len(self.trades)}",
+                pnl=realized_pnl
             )
             self.trades.append(trade)
             
@@ -136,15 +144,18 @@ class BacktestEngine:
             self.logger.error(f"Order placement error: {e}")
             return False
     
+    def mark_to_market(self, prices: Dict[str, float], timestamp: datetime):
+        """Record the portfolio value at the given prices"""
+        self.last_prices.update(prices)
+        self._update_equity_curve(timestamp)
+
     def _update_equity_curve(self, timestamp: datetime):
         """Update equity curve with current portfolio value"""
         total_value = self.current_capital
         
         # Add unrealized P&L from positions
         for symbol, pos in self.positions.items():
-            # Note: In real implementation, you would get current price from data
-            # For simplicity, we'll use average price here
-            current_price = pos.avg_price
+            current_price = self.last_prices.get(symbol, pos.avg_price)
             pos.unrealized_pnl = (current_price - pos.avg_price) * pos.quantity
             total_value += pos.quantity * current_price
         
@@ -163,6 +174,8 @@ class BacktestEngine:
         # Convert equity curve to DataFrame
         equity_df = pd.DataFrame(self.equity_curve)
         equity_df.set_index('timestamp', inplace=True)
+        # Several trades can share a timestamp. Keep the value after the last one.
+        equity_df = equity_df[~equity_df.index.duplicated(keep='last')].copy()
         
         # Calculate returns
         equity_df['returns'] = equity_df['total_value'].pct_change()
@@ -170,14 +183,18 @@ class BacktestEngine:
         # Calculate performance metrics
         total_return = (equity_df['total_value'].iloc[-1] - self.initial_capital) / self.initial_capital
         annualized_return = self._calculate_annualized_return(equity_df)
-        volatility = equity_df['returns'].std() * np.sqrt(252)  # Annualized
+        volatility = equity_df['returns'].std() * np.sqrt(self.periods_per_year)  # Annualized
         sharpe_ratio = annualized_return / volatility if volatility > 0 else 0
         max_drawdown = self._calculate_max_drawdown(equity_df['total_value'])
         
         # Calculate trade statistics
         total_trades = len(self.trades)
-        winning_trades = len([t for t in self.trades if t.side == 'sell'])
-        win_rate = winning_trades / total_trades if total_trades > 0 else 0
+        closed_pnl = [t.pnl for t in self.trades if t.pnl is not None]
+        profit = sum(p for p in closed_pnl if p > 0)
+        loss = -sum(p for p in closed_pnl if p < 0)
+        # Share of sells that made money. None when nothing was sold.
+        win_rate = (sum(p > 0 for p in closed_pnl) / len(closed_pnl)) if closed_pnl else None
+        profit_factor = profit / loss if loss > 0 else None
         
         return {
             'initial_capital': self.initial_capital,
@@ -189,6 +206,8 @@ class BacktestEngine:
             'max_drawdown': max_drawdown,
             'total_trades': total_trades,
             'win_rate': win_rate,
+            'profit_factor': profit_factor,
+            'closed_trades': len(closed_pnl),
             'equity_curve': equity_df,
             'trades': self.trades,
             'final_positions': self.positions
