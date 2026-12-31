@@ -182,8 +182,13 @@ class MarketData:
             end = datetime.now(timezone.utc).replace(tzinfo=None)
         df = self.get_prices(symbol, end - timedelta(days=days), end, interval)
         if period == '1d':
-            # Latest session, so that weekends and holidays still show a day
-            df = df[df.index.normalize() == df.index[-1].normalize()]
+            if is_crypto(normalize_symbol(symbol)):
+                # Crypto trades all day, and just after midnight UTC a
+                # calendar day would hold only a few bars
+                df = df[df.index > df.index[-1] - timedelta(days=1)]
+            else:
+                # Latest session, so that weekends and holidays still show a day
+                df = df[df.index.normalize() == df.index[-1].normalize()]
         return df
 
     def get_closes(self, symbols: List[str], start: datetime,

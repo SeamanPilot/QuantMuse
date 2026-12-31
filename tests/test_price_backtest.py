@@ -156,6 +156,7 @@ class TestBinancePaging(unittest.TestCase):
             prices = MarketData(binance=FakeBinance()).get_period('BTCUSD', '1d')
         self.assertEqual(ends[0], datetime(2027, 1, 1, tzinfo=timezone.utc))
         self.assertEqual(prices.index[-1], pd.Timestamp('2026-12-31 03:45'))
+        self.assertEqual(len(prices), 288)  # 24 hours of 5-minute bars
 
     def test_hole_in_daily_bars_is_refused(self):
         class FakeBinance:
