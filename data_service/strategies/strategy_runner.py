@@ -32,7 +32,7 @@ class StrategyRunner:
         
         try:
             # Get strategy instance
-            if strategy_name in strategy_registry:
+            if strategy_name in strategy_registry.list_instances():
                 strategy = strategy_registry.get_strategy(strategy_name)
             else:
                 strategy = strategy_registry.create_strategy(strategy_name, parameters)

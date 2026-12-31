@@ -1,5 +1,5 @@
 from binance.client import Client
-from binance.websockets import BinanceSocketManager
+from binance import ThreadedWebsocketManager
 from datetime import datetime
 import pandas as pd
 import logging
@@ -25,6 +25,14 @@ class BinanceFetcher:
         except Exception as e:
             self.logger.error(f"Failed to initialize Binance client: {str(e)}")
             raise
+
+    def get_current_price(self, symbol: str = "BTCUSD") -> float:
+        """获取当前价格"""
+        try:
+            return float(self.client.get_symbol_ticker(symbol=symbol)['price'])
+        except Exception as e:
+            self.logger.error(f"Error fetching current price: {str(e)}")
+            raise DataFetchError(f"Failed to fetch current price: {str(e)}")
 
     def fetch_historical_data(
         self,
@@ -85,7 +93,13 @@ class BinanceFetcher:
         """
         try:
             if not self.bm:
-                self.bm = BinanceSocketManager(self.client)
+                self.bm = ThreadedWebsocketManager(
+                    api_key=self.client.API_KEY,
+                    api_secret=self.client.API_SECRET,
+                    tld='us'
+                )
+                # The manager must be running before sockets are added
+                self.bm.start()
             
             # 创建K线数据连接
             conn_key = f"{symbol.lower()}@kline_1m"
@@ -112,8 +126,6 @@ class BinanceFetcher:
                 interval='1m'
             )
             
-            # 启动WebSocket
-            self.bm.start()
             self.logger.info(f"WebSocket started for {symbol}")
             
         except Exception as e:
@@ -148,6 +160,10 @@ class BinanceFetcher:
         except Exception as e:
             self.logger.error(f"Error fetching order book: {str(e)}")
             raise DataFetchError(f"Failed to fetch order book: {str(e)}")
+
+    def get_market_depth(self, symbol: str = "BTCUSD", limit: int = 100) -> Dict:
+        """获取市场深度 (get_order_book 的别名)"""
+        return self.get_order_book(symbol=symbol, limit=limit)
 
     def get_recent_trades(self, symbol: str = "BTCUSD", limit: int = 100) -> pd.DataFrame:
         """

@@ -28,10 +28,12 @@ def main():
         # Start the FastAPI server
         server_process = subprocess.Popen([
             sys.executable, "-m", "uvicorn", 
-            "data_service.web.api_server:APIServer().app",
+            "data_service.web.api_server:create_app",
+            "--factory",
             "--host", "0.0.0.0",
             "--port", "8000",
-            "--reload"
+            "--reload",
+            "--reload-dir", os.path.join(script_dir, "data_service")
         ])
         
         # Wait a moment for server to start
